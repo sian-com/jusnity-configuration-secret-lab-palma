@@ -425,4 +425,40 @@ print(f"PASS [4b]: {svc} DB role denied {len(denied)} out-of-scope operations wi
 PY
 done
 
+# DB の資格情報は固定のデモ値だが、api が乗っ取られてもその値で DB に直接入れないこと
+# （postgres と lab_partner はネットワークから拒否、lab_partner は partner と共有するソケットだけ、postgres は DB コンテナの中だけ）
+hba_file="$(docker compose exec -T db psql -U postgres -d lab_booking -t -A -c "SHOW hba_file;")"
+if [[ "$hba_file" != "/etc/postgresql/pg_hba.conf" ]]; then
+  echo "FAIL: db does not use the restricted pg_hba.conf (hba_file='${hba_file}')" >&2
+  exit 1
+fi
+for svc in api partner; do
+  docker compose exec -T "$svc" python3 - "$svc" <<'PY'
+import os, sys, psycopg
+
+svc = sys.argv[1]
+# 固定のデモ値（docker-compose.yml と db/init.sql に書かれたもの）を、乗っ取った側が使う想定で試す
+attempts = [
+    ("postgres_tcp", "host=db port=5432 dbname=lab_booking user=postgres password=demo_pg_root_pass_change_me", "pg_hba.conf rejects"),
+    ("lab_partner_tcp", "host=db port=5432 dbname=lab_booking user=lab_partner password=lab_partner_demo_pass", "pg_hba.conf rejects"),
+]
+if svc == "api":
+    if os.path.exists("/run/pg-socket"):
+        sys.exit("FAIL: api can see the partner-only DB socket directory")
+else:
+    attempts.append(("postgres_socket", "host=/run/pg-socket dbname=lab_booking user=postgres password=demo_pg_root_pass_change_me",
+                     "Peer authentication failed"))
+for label, dsn, reason in attempts:
+    try:
+        psycopg.connect(dsn, connect_timeout=5).close()
+    except psycopg.OperationalError as exc:
+        msg = str(exc)
+        if reason not in msg:
+            sys.exit(f"FAIL: {svc}/{label} should be refused by '{reason}', got: {msg[:160]}")
+        continue
+    sys.exit(f"FAIL: {svc}/{label} connected to the DB with the fixed demo password")
+print(f"PASS [4c]: {svc} cannot reach the DB as postgres/lab_partner with the fixed demo passwords ({len(attempts)} attempts refused).")
+PY
+done
+
 echo "ALL FIXED VERIFICATION CHECKS PASSED"

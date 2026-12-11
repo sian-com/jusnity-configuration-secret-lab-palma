@@ -4,13 +4,20 @@ services:
   db:
     image: postgres:16-alpine
     # DB のパスワード（ここと db/init.sql）は演習の範囲外として固定のデモ値のままにしている。
-    # 本ラボで扱うのは連携先の秘密の値だけ。実運用では DB の資格情報もリポジトリに書かない
+    # 本ラボで扱うのは連携先の秘密の値だけ。実運用では DB の資格情報もリポジトリに書かない。
+    # その代わり、接続の入口を db/pg_hba.conf でロールごとに絞り、固定の値を知っていても
+    # api から postgres（スーパーユーザー）・lab_partner では入れないようにしている
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "ident_file=/etc/postgresql/pg_ident.conf"]
     environment:
       POSTGRES_DB: lab_booking
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: demo_pg_root_pass_change_me
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./db/pg_ident.conf:/etc/postgresql/pg_ident.conf:ro
+      # lab_partner が使うソケットの置き場所。partner だけと共有し、api には渡さない
+      - pg_socket:/var/run/postgresql
     networks:
       - backend
     healthcheck:
@@ -23,7 +30,8 @@ services:
     build: ./services
     command: ["uvicorn", "partner_api:app", "--host", "0.0.0.0", "--port", "8100"]
     environment:
-      DATABASE_URL: postgresql://lab_partner:lab_partner_demo_pass@db:5432/lab_booking
+      # DB にはネットワークではなく、db と共有するソケットでつなぐ（lab_partner はネットワークからは拒否される）
+      DATABASE_URL: postgresql://lab_partner:lab_partner_demo_pass@/lab_booking?host=/run/pg-socket
       # 秘密の値はリポジトリに書かない。partner が起動のたびに用途別に作り直す
       #   見積用（/v1/quote だけ）：共有ボリューム lab_secrets で api に渡す
       #   運用用（/v1/applications だけ）と記録の指紋の鍵：partner 専用の lab_private に置き、api には渡さない
@@ -32,6 +40,7 @@ services:
     volumes:
       - lab_secrets:/run/lab-secrets
       - lab_private:/run/lab-private
+      - pg_socket:/run/pg-socket
     depends_on:
       db:
         condition: service_healthy
@@ -85,3 +94,4 @@ networks:
 volumes:
   lab_secrets:
   lab_private:
+  pg_socket:
