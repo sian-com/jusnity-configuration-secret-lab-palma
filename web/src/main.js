@@ -24,14 +24,6 @@ async function requestQuote(unitCode, months) {
   return res.json();
 }
 
-// 旧・スタッフ向けの申込一覧（現在の画面からは呼ばれていない。削除漏れ）
-export async function legacyListApplications() {
-  const res = await fetch(LAB_CONFIG.legacyPartnerBase + "/applications", {
-    headers: { "X-Partner-Secret": LAB_CONFIG.legacyPartnerSecret },
-  });
-  return res.json();
-}
-
 document.addEventListener("DOMContentLoaded", () => {
   loadUnits();
   document.querySelector("#quote-form").addEventListener("submit", async (ev) => {

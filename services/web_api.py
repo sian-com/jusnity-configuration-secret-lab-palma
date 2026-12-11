@@ -16,7 +16,8 @@ from psycopg.rows import dict_row
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 PARTNER_URL = os.environ.get("LAB_PARTNER_URL", "http://partner:8100")
-VARIANT = "vulnerable-main"
+SECRET_FILE = os.environ.get("LAB_PARTNER_SECRET_FILE", "/run/lab-secrets/partner_secret")
+VARIANT = "hardened-solution"
 
 UNIT_RE = re.compile(r"^U-\d{3}$")
 
@@ -24,8 +25,12 @@ app = FastAPI(title="Demo Unit Booking API", docs_url=None, redoc_url=None, open
 
 
 def partner_secret() -> str:
-    # main：連携先の秘密の値を環境変数から読む（docker-compose.yml に固定値で書かれ、作り直されていない）
-    return os.environ.get("LAB_PARTNER_SECRET", "")
+    # 連携先の秘密の値はサーバー側だけが持つ。partner が起動ごとに作り直した値を共有ボリュームから毎回読む
+    try:
+        with open(SECRET_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
 
 
 def get_conn():

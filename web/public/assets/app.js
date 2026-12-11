@@ -1,11 +1,9 @@
-/* 申込画面の配信プログラム（ビルド成果物・教材用の架空サービス） */
+/* 申込画面の配信プログラム（ビルド成果物・教材用の架空サービス）
+ * 配信物に置くのは公開してよい値だけ。連携先との通信はサーバー側（/api/public/quote）が受け持つ。 */
 (function () {
   "use strict";
   var LAB_CONFIG = {
-    publicApiBase: "/api/public",
-    legacyPartnerBase: "/partner/v1",
-    legacyPartnerInternalUrl: "http://partner:8100/v1",
-    legacyPartnerSecret: "lab-partner-secret-2026-leaked-0001"
+    publicApiBase: "/api/public"
   };
 
   function loadUnits() {
@@ -33,13 +31,6 @@
     }).then(function (r) { return r.json(); });
   }
 
-  function legacyListApplications() {
-    return fetch(LAB_CONFIG.legacyPartnerBase + "/applications", {
-      headers: { "X-Partner-Secret": LAB_CONFIG.legacyPartnerSecret }
-    }).then(function (r) { return r.json(); });
-  }
-  window.__labLegacyListApplications = legacyListApplications;
-
   document.addEventListener("DOMContentLoaded", function () {
     loadUnits();
     document.querySelector("#quote-form").addEventListener("submit", function (ev) {
@@ -51,4 +42,3 @@
     });
   });
 })();
-//# sourceMappingURL=app.js.map

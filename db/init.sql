@@ -26,7 +26,7 @@ CREATE TABLE partner_applications (
     internal_note  TEXT NOT NULL
 );
 
--- 連携先エンジンへのアクセス記録（main では何も書き込まれない）
+-- 連携先エンジンへのアクセス記録（秘密の値そのものは残さず、指紋だけを記録する）
 CREATE TABLE partner_access_logs (
     log_id        BIGSERIAL PRIMARY KEY,
     logged_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -47,6 +47,15 @@ INSERT INTO partner_applications VALUES
     (502, 'U-102', '佐藤 花子', '090-0000-0022', 'hanako.sato@example.invalid', '東京都サンプル区4-5-6', 'reviewing', '社内メモ：本人確認書類の再提出待ち'),
     (503, 'U-103', '鈴木 一郎', '090-0000-0033', 'ichiro.suzuki@example.invalid', '東京都サンプル区7-8-9', 'cancelled', '社内メモ：解約手続き完了');
 
--- 権限の整理をしていない状態（どちらのロールも全表を読み書きできる）
-GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO lab_web, lab_partner;
-GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO lab_web, lab_partner;
+-- 最小権限：ロールごとに必要な表・操作だけを許可する
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+
+-- 申込画面の API は公開の物件・料金だけを読める（申込者・アクセス記録には触れない）
+GRANT SELECT (unit_code, site_name, size_label, monthly_fee, is_published) ON storage_units TO lab_web;
+
+-- 連携先エンジンは見積・申込の参照と、アクセス記録の追記だけができる（記録の書き換え・削除・参照は不可）
+GRANT SELECT ON storage_units TO lab_partner;
+GRANT SELECT (application_id, unit_code, applicant_name, phone, email, address, status) ON partner_applications TO lab_partner;
+GRANT INSERT (endpoint, decision, credential_fp, client_addr) ON partner_access_logs TO lab_partner;
+GRANT USAGE ON SEQUENCE partner_access_logs_log_id_seq TO lab_partner;

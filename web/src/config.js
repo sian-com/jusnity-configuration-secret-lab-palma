@@ -1,10 +1,6 @@
-// 申込画面の設定（ビルド時に assets/app.js へそのまま埋め込まれる）
+// 申込画面の設定（ビルド時に public/assets/app.js へ埋め込まれる）
+// ここに置いてよいのは、ブラウザに届いても困らない公開の値だけ。
+// 連携先エンジンの接続先や秘密の値はサーバー側（services/web_api.py）だけが持つ。
 export const LAB_CONFIG = {
   publicApiBase: "/api/public",
-
-  // ---- 旧方式（ブラウザから連携先エンジンへ直接問い合わせていた頃）の設定 ----
-  // 見積もりはサーバー側の /api/public/quote が中継するようになったが、設定は消し忘れている
-  legacyPartnerBase: "/partner/v1",
-  legacyPartnerInternalUrl: "http://partner:8100/v1",
-  legacyPartnerSecret: "lab-partner-secret-2026-leaked-0001",
 };

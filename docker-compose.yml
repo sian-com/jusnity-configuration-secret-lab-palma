@@ -1,4 +1,4 @@
-name: jusnity-lab-d31-main
+name: jusnity-lab-d31-solution
 
 services:
   db:
@@ -9,8 +9,10 @@ services:
       POSTGRES_PASSWORD: demo_pg_root_pass_change_me
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    networks:
+      - backend
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d lab_booking"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_booking"]
       interval: 2s
       timeout: 3s
       retries: 15
@@ -20,14 +22,22 @@ services:
     command: ["uvicorn", "partner_api:app", "--host", "0.0.0.0", "--port", "8100"]
     environment:
       DATABASE_URL: postgresql://lab_partner:lab_partner_demo_pass@db:5432/lab_booking
-      # 設定漏れ：配信プログラムにも入っている値を固定で使い続けている（作り直していない）
-      LAB_PARTNER_SECRET: lab-partner-secret-2026-leaked-0001
+      # 秘密の値はリポジトリに書かない。partner が起動のたびに作り直し、共有ボリュームだけで api に渡す
+      LAB_PARTNER_SECRET_FILE: /run/lab-secrets/partner_secret
+    volumes:
+      - lab_secrets:/run/lab-secrets
     depends_on:
       db:
         condition: service_healthy
-    # 設定漏れ：連携先エンジンの直通ポートがホスト側に開いたまま
-    ports:
-      - "127.0.0.1:${LAB_PARTNER_PORT:-21561}:8100"
+    expose:
+      - "8100"
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/healthz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
 
   api:
     build: ./services
@@ -35,20 +45,36 @@ services:
     environment:
       DATABASE_URL: postgresql://lab_web:lab_web_demo_pass@db:5432/lab_booking
       LAB_PARTNER_URL: http://partner:8100
-      LAB_PARTNER_SECRET: lab-partner-secret-2026-leaked-0001
+      LAB_PARTNER_SECRET_FILE: /run/lab-secrets/partner_secret
+    volumes:
+      - lab_secrets:/run/lab-secrets:ro
     depends_on:
       db:
         condition: service_healthy
       partner:
-        condition: service_started
+        condition: service_healthy
+    expose:
+      - "8000"
+    networks:
+      - frontend
+      - backend
 
   gateway:
     image: nginx:1.27-alpine
     volumes:
       - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ./web:/usr/share/nginx/html:ro
+      - ./web/public:/usr/share/nginx/html:ro
     depends_on:
       - api
-      - partner
     ports:
       - "127.0.0.1:${LAB_PORT:-21560}:8080"
+    networks:
+      - frontend
+
+networks:
+  frontend:
+  backend:
+    internal: true
+
+volumes:
+  lab_secrets:
