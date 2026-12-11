@@ -3,6 +3,8 @@ name: jusnity-lab-d31-solution
 services:
   db:
     image: postgres:16-alpine
+    # DB のパスワード（ここと db/init.sql）は演習の範囲外として固定のデモ値のままにしている。
+    # 本ラボで扱うのは連携先の秘密の値だけ。実運用では DB の資格情報もリポジトリに書かない
     environment:
       POSTGRES_DB: lab_booking
       POSTGRES_USER: postgres
@@ -22,10 +24,14 @@ services:
     command: ["uvicorn", "partner_api:app", "--host", "0.0.0.0", "--port", "8100"]
     environment:
       DATABASE_URL: postgresql://lab_partner:lab_partner_demo_pass@db:5432/lab_booking
-      # 秘密の値はリポジトリに書かない。partner が起動のたびに作り直し、共有ボリュームだけで api に渡す
+      # 秘密の値はリポジトリに書かない。partner が起動のたびに用途別に作り直す
+      #   見積用（/v1/quote だけ）：共有ボリューム lab_secrets で api に渡す
+      #   運用用（/v1/applications だけ）と記録の指紋の鍵：partner 専用の lab_private に置き、api には渡さない
       LAB_PARTNER_SECRET_FILE: /run/lab-secrets/partner_secret
+      LAB_PARTNER_PRIVATE_DIR: /run/lab-private
     volumes:
       - lab_secrets:/run/lab-secrets
+      - lab_private:/run/lab-private
     depends_on:
       db:
         condition: service_healthy
@@ -78,3 +84,4 @@ networks:
 
 volumes:
   lab_secrets:
+  lab_private:

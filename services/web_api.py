@@ -10,7 +10,7 @@ import urllib.request
 from typing import Any
 
 import psycopg
-from fastapi import Body, FastAPI
+from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 
@@ -25,7 +25,8 @@ app = FastAPI(title="Demo Unit Booking API", docs_url=None, redoc_url=None, open
 
 
 def partner_secret() -> str:
-    # 連携先の秘密の値はサーバー側だけが持つ。partner が起動ごとに作り直した値を共有ボリュームから毎回読む
+    # 連携先の秘密の値はサーバー側だけが持つ。partner が起動ごとに作り直した見積用の値を共有ボリュームから毎回読む
+    # （この値は /v1/quote にしか効かない。申込者の一覧を取る運用用の値は api に渡されない）
     try:
         with open(SECRET_FILE, encoding="utf-8") as f:
             return f.read().strip()
@@ -58,7 +59,7 @@ def public_units():
     return {"count": len(rows), "items": rows}
 
 
-def call_partner_quote(unit_code: str, months: int) -> tuple[int, Any]:
+def call_partner_quote(unit_code: str, months: int, origin: str) -> tuple[int, Any]:
     secret = partner_secret()
     if not secret:
         return -1, None
@@ -67,7 +68,7 @@ def call_partner_quote(unit_code: str, months: int) -> tuple[int, Any]:
         f"{PARTNER_URL}/v1/quote",
         data=body,
         method="POST",
-        headers={"Content-Type": "application/json", "X-Partner-Secret": secret},
+        headers={"Content-Type": "application/json", "X-Partner-Secret": secret, "X-Origin-Client": origin},
     )
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
@@ -79,7 +80,7 @@ def call_partner_quote(unit_code: str, months: int) -> tuple[int, Any]:
 
 
 @app.post("/api/public/quote")
-def public_quote(payload: Any = Body(default=None)):
+def public_quote(request: Request, payload: Any = Body(default=None)):
     if not isinstance(payload, dict):
         return bad_request()
     unit_code = payload.get("unit_code")
@@ -89,7 +90,9 @@ def public_quote(payload: Any = Body(default=None)):
     if not isinstance(months, int) or isinstance(months, bool) or not 1 <= months <= 24:
         return bad_request()
 
-    status, quote = call_partner_quote(unit_code, months)
+    # gateway が付けた元の利用者の IP（gateway だけが api に届くので、上書きされた値を使う）
+    origin = request.headers.get("x-real-ip", "")[:64]
+    status, quote = call_partner_quote(unit_code, months, origin)
     if status == 404:
         return JSONResponse(status_code=404, content={"detail": "unit_not_found"})
     if status != 200 or not isinstance(quote, dict):

@@ -9,11 +9,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY web_api.py partner_api.py ./
 
-# 非 root で動かす。秘密の値の受け渡し用ディレクトリは実行ユーザーだけが読み書きできる
+# 非 root で動かす。秘密の値の置き場所（api と共有する見積用・partner 専用）は実行ユーザーだけが読み書きできる
 RUN groupadd -r appuser && useradd -r -g appuser -s /sbin/nologin appuser \
-    && mkdir -p /run/lab-secrets \
-    && chown appuser:appuser /run/lab-secrets \
-    && chmod 0700 /run/lab-secrets
+    && mkdir -p /run/lab-secrets /run/lab-private \
+    && chown appuser:appuser /run/lab-secrets /run/lab-private \
+    && chmod 0700 /run/lab-secrets /run/lab-private
 
 USER appuser
 EXPOSE 8000 8100

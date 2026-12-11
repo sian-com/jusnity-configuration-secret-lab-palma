@@ -1,6 +1,7 @@
 -- 教材用の架空データベース（実在のサービス・事業者とは無関係）
 -- lab_web     : 申込画面の API（web_api.py）が使う接続ロール
 -- lab_partner : 見積・申込を受け持つ連携先エンジン（partner_api.py）が使う接続ロール
+-- 下の DB パスワードは演習の範囲外として固定のデモ値のままにしている（本ラボで扱うのは連携先の秘密の値だけ）
 
 CREATE ROLE lab_web LOGIN PASSWORD 'lab_web_demo_pass';
 CREATE ROLE lab_partner LOGIN PASSWORD 'lab_partner_demo_pass';

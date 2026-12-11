@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# 多層修正（solution）を層ごとに独立して検証する。1層でも修正を戻すと失敗する。
+# 多層修正（solution）を層ごとに独立して検証する。1層でも修正を戻すと、その層の検査で失敗する。
+# solution の実装（応答の文言・秘密の値の置き場所・記録の decision の語など）に合わせた答え合わせ用で、
+# 別の直し方を判定するものではない（README の「答え合わせについて」を参照）。
 # 127.0.0.1 上の自分のラボだけを対象にする。第三者のシステムには絶対に実行しないこと。
 set -euo pipefail
 
@@ -34,23 +36,23 @@ if ! [[ "$start_max_id" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-# 現在の秘密の値（partner が起動時に作り直したもの）を、配信物・応答・記録に出ていないかの照合にだけ使う
+# 現在の秘密の値（partner が起動時に用途別に作り直したもの）と記録の指紋の鍵は、
+# 配信物・応答・記録に出ていないかの照合と、運用側の正規の参照にだけ使う
+# （見積用は api と共有、運用用と指紋の鍵は partner 専用）
 docker compose exec -T partner cat /run/lab-secrets/partner_secret > "$TMP_DIR/current_secret.txt"
-python3 - "$TMP_DIR/current_secret.txt" "$LEAKED_SECRET" <<'PY'
-import pathlib, sys
-cur = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
-if len(cur) < 40 or cur == sys.argv[2]:
-    sys.exit(f"FAIL: current partner secret is missing, too short or equal to the leaked value (len={len(cur)})")
-PY
+docker compose exec -T partner cat /run/lab-private/ops_secret > "$TMP_DIR/ops_secret.txt"
+docker compose exec -T partner cat /run/lab-private/fp_key > "$TMP_DIR/fp_key.txt"
 
 echo "=== [1] Layer 1: Distributed files carry no server-side config; unnecessary files are not served ==="
-python3 - "$BASE_URL" "$TMP_DIR/current_secret.txt" "$LEAKED_SECRET" <<'PY'
+python3 - "$BASE_URL" "$TMP_DIR" "$LEAKED_SECRET" <<'PY'
 import pathlib, re, sys, urllib.error, urllib.request
 
-base, cur_path, leaked = sys.argv[1], sys.argv[2], sys.argv[3]
-current = pathlib.Path(cur_path).read_text(encoding="utf-8").strip()
-markers = [leaked, current, "partner:8100", "legacyPartner", "X-Partner-Secret",
-           "lab_partner_demo_pass", "lab_web_demo_pass", "postgresql://", "sourceMappingURL"]
+base, tmp, leaked = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
+current = (tmp / "current_secret.txt").read_text(encoding="utf-8").strip()
+ops = (tmp / "ops_secret.txt").read_text(encoding="utf-8").strip()
+markers = [m for m in (leaked, current, ops) if m] + [
+    "partner:8100", "legacyPartner", "X-Partner-Secret",
+    "lab_partner_demo_pass", "lab_web_demo_pass", "postgresql://", "sourceMappingURL"]
 
 def get(path):
     try:
@@ -86,6 +88,8 @@ for path in must_hide:
     st, body = get(path)
     if st not in (403, 404):
         sys.exit(f"FAIL: {path} should be 403/404, got {st}")
+    if "Index of" in body:
+        sys.exit(f"FAIL: directory listing returned for {path}")
     for m in markers:
         if m in body:
             sys.exit(f"FAIL: marker leaked in error body of {path}")
@@ -93,6 +97,16 @@ print(f"PASS [1]: index + {len(scripts)} script carry no secret/internal config;
 PY
 
 echo "=== [2] Layer 2: Partner engine unreachable from the host; public units/quote still work ==="
+# 直通ポートを別の Compose プロジェクト（止め忘れた main など）が使っていると [2] が誤った理由で落ちるため、先に知らせる
+this_project="$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))')"
+port_owners="$(docker container ls --filter "publish=${PARTNER_PORT}" --format '{{.Label "com.docker.compose.project"}}' | sort -u)"
+for owner in $port_owners; do
+  if [[ "$owner" != "$this_project" ]]; then
+    echo "FAIL: port ${PARTNER_PORT} is published by another Compose project '${owner}'. Run 'docker compose down -v' there (e.g. on the main branch) and retry." >&2
+    exit 1
+  fi
+done
+
 python3 - "$BASE_URL" "$PARTNER_PORT" "$TMP_DIR/current_secret.txt" "$LEAKED_SECRET" <<'PY'
 import json, pathlib, socket, sys, urllib.error, urllib.request
 
@@ -120,7 +134,7 @@ for path, method, hdr in [
     st, text, _ = req(path, method, body, hdr)
     if st != 404:
         sys.exit(f"FAIL: {method} {path} via gateway should be 404, got {st}")
-    for m in ["jusnity-lab-partner-engine", "invalid_credentials", *pii]:
+    for m in ["jusnity-lab-partner-engine", "invalid_credentials", "insufficient_scope", *pii]:
         if m in text:
             sys.exit(f"FAIL: partner response marker {m!r} reachable via gateway {path}")
 
@@ -173,7 +187,10 @@ for bad in [{"unit_code": "U-101", "months": 0}, {"unit_code": "U-101", "months"
 print("PASS [2]: 5 gateway paths to the partner engine return 404, direct port closed; units + 2 quotes OK, unpublished 404, 5 invalid inputs 400.")
 PY
 
-python3 - "$PORT" "$(docker compose ps -q gateway)" "$(docker compose ps -q api)" "$(docker compose ps -q partner)" "$(docker compose ps -q db)" <<'PY'
+cid_of() {
+  docker container ls -q --filter "label=com.docker.compose.project=${this_project}" --filter "label=com.docker.compose.service=$1" | sed -n 1p
+}
+python3 - "$PORT" "$(cid_of gateway)" "$(cid_of api)" "$(cid_of partner)" "$(cid_of db)" <<'PY'
 import json, subprocess, sys
 
 port, gw, api, partner, db = sys.argv[1:6]
@@ -206,11 +223,27 @@ if gw_nets & partner_nets:
 print("PASS [2b]: only gateway publishes 127.0.0.1:" + port + "; partner/db sit on internal-only networks not shared with gateway.")
 PY
 
-echo "=== [3] Layer 3: Leaked value rotated and revoked; new value kept server-side only ==="
-docker compose exec -T api python3 - "$LEAKED_SECRET" "$PROBE_SECRET" > "$TMP_DIR/internal_probe.json" <<'PY'
-import json, sys, urllib.error, urllib.request
+echo "=== [3] Layer 3: Leaked value rotated and revoked; per-purpose values kept server-side only ==="
+python3 - "$TMP_DIR" "$LEAKED_SECRET" <<'PY'
+import pathlib, sys
+tmp, leaked = pathlib.Path(sys.argv[1]), sys.argv[2]
+cur = (tmp / "current_secret.txt").read_text(encoding="utf-8").strip()
+ops = (tmp / "ops_secret.txt").read_text(encoding="utf-8").strip()
+key = (tmp / "fp_key.txt").read_text(encoding="utf-8").strip()
+for label, v in (("quote secret", cur), ("ops secret", ops)):
+    if len(v) < 40 or v == leaked:
+        sys.exit(f"FAIL: current {label} is missing, too short or equal to the leaked value (len={len(v)})")
+if cur == ops:
+    sys.exit("FAIL: quote and ops secrets must be different values")
+if len(key) < 32:
+    sys.exit("FAIL: fingerprint key is missing or too short")
+PY
 
-leaked, probe = sys.argv[1], sys.argv[2]
+# 内部ネットワーク（api コンテナ）から：漏れた値・値なし・不正な値は 401、api が持つ見積用の値で申込者一覧は 403
+docker compose exec -T api python3 - "$LEAKED_SECRET" "$PROBE_SECRET" "$(cat "$TMP_DIR/ops_secret.txt")" > "$TMP_DIR/internal_probe.json" <<'PY'
+import json, os, sys, urllib.error, urllib.request
+
+leaked, probe, ops = sys.argv[1], sys.argv[2], sys.argv[3]
 with open("/run/lab-secrets/partner_secret", encoding="utf-8") as f:
     current = f.read().strip()
 
@@ -231,24 +264,41 @@ out = {
     "apps_leaked": call("/v1/applications", leaked),
     "apps_missing": call("/v1/applications", None),
     "apps_probe": call("/v1/applications", probe),
-    "apps_current": call("/v1/applications", current),
+    "apps_quote_key": call("/v1/applications", current),
+    "quote_ops_key": call("/v1/quote", ops, "POST"),
+    "api_has_private": os.path.exists("/run/lab-private/ops_secret") or os.path.exists("/run/lab-private/fp_key"),
 }
 print(json.dumps(out, ensure_ascii=False))
 PY
 
-python3 - "$TMP_DIR/internal_probe.json" <<'PY'
+# 運用側の正規の参照：partner 専用の運用用の値を使い、partner コンテナの中からだけ申込者一覧を取る
+docker compose exec -T partner python3 - > "$TMP_DIR/ops_probe.json" <<'PY'
+import json, urllib.request
+with open("/run/lab-private/ops_secret", encoding="utf-8") as f:
+    ops = f.read().strip()
+r = urllib.request.Request("http://127.0.0.1:8100/v1/applications", headers={"X-Partner-Secret": ops})
+with urllib.request.urlopen(r, timeout=5) as resp:
+    print(json.dumps({"status": resp.status, "body": json.loads(resp.read().decode("utf-8"))}, ensure_ascii=False))
+PY
+
+python3 - "$TMP_DIR/internal_probe.json" "$TMP_DIR/ops_probe.json" <<'PY'
 import json, pathlib, sys
 
 r = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip().splitlines()[-1])
+ops = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").strip().splitlines()[-1])
 for k in ("quote_leaked", "apps_leaked", "apps_missing", "apps_probe"):
     if r[k]["status"] != 401 or r[k]["body"] != {"error": "invalid_credentials"}:
-        sys.exit(f"FAIL: {k} expected 401 invalid_credentials, got {r[k]}")
-cur = r["apps_current"]
-if cur["status"] != 200 or cur["body"].get("count") != 3:
-    sys.exit(f"FAIL: current secret should still work server-side (ops path), got status={cur['status']}")
-if any("internal_note" in x for x in cur["body"].get("items", [])):
+        sys.exit(f"FAIL: {k} expected 401 invalid_credentials, got status={r[k]['status']} body={str(r[k]['body'])[:60]}")
+for k in ("apps_quote_key", "quote_ops_key"):
+    if r[k]["status"] != 403 or r[k]["body"] != {"error": "insufficient_scope"}:
+        sys.exit(f"FAIL: {k} expected 403 insufficient_scope (least privilege per value), got status={r[k]['status']} body={str(r[k]['body'])[:60]}")
+if r["api_has_private"]:
+    sys.exit("FAIL: api container can see partner-only ops secret or fingerprint key")
+if ops["status"] != 200 or ops["body"].get("count") != 3:
+    sys.exit(f"FAIL: ops secret should still work from inside partner (ops path), got status={ops['status']}")
+if any("internal_note" in x for x in ops["body"].get("items", [])):
     sys.exit("FAIL: internal_note returned by partner applications")
-print("PASS [3a]: leaked value rejected on /v1/quote and /v1/applications (401), missing/invalid rejected, current value works server-side.")
+print("PASS [3a]: leaked value rejected (401), missing/invalid rejected (401), api's quote value cannot list applications (403), ops value works only inside partner.")
 PY
 
 docker compose config > "$TMP_DIR/compose_config.yml"
@@ -256,6 +306,12 @@ if [[ ! -s "$TMP_DIR/compose_config.yml" ]]; then
   echo "FAIL: docker compose config produced no output" >&2
   exit 1
 fi
+for f in current_secret ops_secret fp_key; do
+  if grep -Fq "$(cat "$TMP_DIR/${f}.txt")" "$TMP_DIR/compose_config.yml"; then
+    echo "FAIL: runtime ${f} found in docker compose config" >&2
+    exit 1
+  fi
+done
 if grep -Fq "$LEAKED_SECRET" "$TMP_DIR/compose_config.yml"; then
   echo "FAIL: leaked value still present in docker compose config" >&2
   exit 1
@@ -264,11 +320,13 @@ if grep -rFq "$LEAKED_SECRET" services gateway web db docker-compose.yml; then
   echo "FAIL: leaked value still present in source/config files" >&2
   exit 1
 fi
-secret_stat="$(docker compose exec -T partner stat -c '%a %U' /run/lab-secrets/partner_secret)"
-if [[ "$secret_stat" != "600 appuser" ]]; then
-  echo "FAIL: secret file must be 600 and owned by the non-root app user, got '${secret_stat}'" >&2
-  exit 1
-fi
+for path in /run/lab-secrets/partner_secret /run/lab-private/ops_secret /run/lab-private/fp_key; do
+  secret_stat="$(docker compose exec -T partner stat -c '%a %U' "$path")"
+  if [[ "$secret_stat" != "600 appuser" ]]; then
+    echo "FAIL: ${path} must be 600 and owned by the non-root app user, got '${secret_stat}'" >&2
+    exit 1
+  fi
+done
 for svc in api partner; do
   uid="$(docker compose exec -T "$svc" python3 -c 'print([l.split()[1] for l in open("/proc/1/status").read().splitlines() if l.startswith("Uid:")][0])')"
   if [[ -z "$uid" || "$uid" == "0" ]]; then
@@ -276,23 +334,25 @@ for svc in api partner; do
     exit 1
   fi
 done
-echo "PASS [3b]: leaked value absent from compose config and source; secret file 600 non-root; api/partner PID 1 non-root."
+echo "PASS [3b]: leaked/runtime values absent from compose config and source; 3 secret files 600 non-root; api/partner PID 1 non-root."
 
-echo "=== [4] Layer 4: 1-to-1 partner access log rows without secrets or PII; logs are append-only ==="
+echo "=== [4] Layer 4: Partner access log rows (allowed and denied) without secrets or PII; logs are append-only ==="
 docker compose exec -T db psql -U postgres -d lab_booking -t -A \
   -c "SELECT coalesce(json_agg(t ORDER BY t.log_id)::text, '[]') FROM (SELECT log_id, endpoint, decision, credential_fp, client_addr FROM partner_access_logs WHERE log_id > ${start_max_id}) t;" \
   > "$TMP_DIR/new_logs.json"
 
-python3 - "$TMP_DIR/new_logs.json" "$TMP_DIR/current_secret.txt" "$LEAKED_SECRET" "$PROBE_SECRET" <<'PY'
-import hashlib, json, pathlib, sys
+python3 - "$TMP_DIR" "$LEAKED_SECRET" "$PROBE_SECRET" <<'PY'
+import collections, hashlib, hmac, json, pathlib, sys
 
-raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
-current = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").strip()
-leaked, probe = sys.argv[3], sys.argv[4]
-fp = lambda v: hashlib.sha256(v.encode("utf-8")).hexdigest()[:16]
+tmp, leaked, probe = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+raw = (tmp / "new_logs.json").read_text(encoding="utf-8").strip()
+current = (tmp / "current_secret.txt").read_text(encoding="utf-8").strip()
+ops = (tmp / "ops_secret.txt").read_text(encoding="utf-8").strip()
+key = (tmp / "fp_key.txt").read_text(encoding="utf-8").strip().encode("utf-8")
+fp = lambda v: hmac.new(key, v.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
 rows = json.loads(raw)
-actual = [(r["endpoint"], r["decision"], r["credential_fp"]) for r in rows]
-expected = [
+actual = collections.Counter((r["endpoint"], r["decision"], r["credential_fp"]) for r in rows)
+expected = collections.Counter([
     ("/v1/quote", "allowed", fp(current)),          # [2] U-101 x 3
     ("/v1/quote", "allowed", fp(current)),          # [2] U-103 x 12
     ("/v1/quote", "allowed", fp(current)),          # [2] U-104（未公開・404）
@@ -300,16 +360,30 @@ expected = [
     ("/v1/applications", "denied_revoked", fp(leaked)),
     ("/v1/applications", "denied_missing", None),
     ("/v1/applications", "denied_invalid", fp(probe)),
-    ("/v1/applications", "allowed", fp(current)),   # [3] 運用側の正規の参照
-]
-if actual != expected:
-    sys.exit(f"FAIL: partner access log mismatch\nexpected ({len(expected)}): {expected}\nactual   ({len(actual)}): {actual}")
+    ("/v1/applications", "denied_scope", fp(current)),  # [3] api の見積用の値では申込者一覧を取れない
+    ("/v1/quote", "denied_scope", fp(ops)),
+    ("/v1/applications", "allowed", fp(ops)),           # [3] 運用側の正規の参照（partner の中から）
+])
+missing = expected - actual
+extra = actual - expected
+# 検証中に画面から見積もりを操作した分（見積用の値による許可）だけは余分にあってよい
+extra_unexpected = {k: v for k, v in extra.items() if k != ("/v1/quote", "allowed", fp(current))}
+if missing or extra_unexpected:
+    sys.exit(f"FAIL: partner access log mismatch\nmissing: {dict(missing)}\nunexpected: {extra_unexpected}")
 if any(not r.get("client_addr") for r in rows):
     sys.exit("FAIL: client_addr missing in some access log rows")
-for secret in (current, leaked, probe, "山田 太郎", "佐藤 花子", "090-0000-0011", "@example.invalid", "社内メモ"):
+relayed = [r for r in rows if r["endpoint"] == "/v1/quote" and r["decision"] == "allowed"]
+if any(" origin=" not in r["client_addr"] for r in relayed):
+    sys.exit("FAIL: relayed quote rows should record the original client (origin=...) forwarded by the gateway")
+if any(" origin=" in r["client_addr"] for r in rows if r["decision"] != "allowed"):
+    sys.exit("FAIL: an origin claimed by a denied caller must not be recorded")
+for secret in (current, ops, leaked, probe, "山田 太郎", "佐藤 花子", "090-0000-0011", "@example.invalid", "社内メモ"):
     if secret in raw:
         sys.exit(f"FAIL: sensitive value {secret[:8]!r}... stored in partner_access_logs")
-print(f"PASS [4a]: {len(actual)} partner calls matched 1-to-1 (allowed / denied_revoked / denied_missing / denied_invalid) with fingerprints only.")
+if fp(leaked) == hashlib.sha256(leaked.encode()).hexdigest()[:16]:
+    sys.exit("FAIL: fingerprints must be keyed (HMAC), not a plain SHA-256 prefix")
+print(f"PASS [4a]: {sum(expected.values())} expected partner calls recorded ({sum(extra.values())} extra relayed quote rows) "
+      "as allowed / denied_revoked / denied_missing / denied_invalid / denied_scope with keyed fingerprints only.")
 PY
 
 for svc in partner api; do
@@ -321,6 +395,7 @@ if svc == "partner":
     denied = [
         ("update_logs", "UPDATE partner_access_logs SET decision = 'allowed'"),
         ("delete_logs", "DELETE FROM partner_access_logs"),
+        ("truncate_logs", "TRUNCATE partner_access_logs"),
         ("select_logs", "SELECT * FROM partner_access_logs LIMIT 1"),
         ("internal_note", "SELECT internal_note FROM partner_applications LIMIT 1"),
         ("update_units", "UPDATE storage_units SET monthly_fee = 1"),
@@ -330,6 +405,7 @@ else:
         ("apps", "SELECT applicant_name FROM partner_applications LIMIT 1"),
         ("logs_select", "SELECT * FROM partner_access_logs LIMIT 1"),
         ("logs_insert", "INSERT INTO partner_access_logs (endpoint, decision) VALUES ('/forged', 'allowed')"),
+        ("logs_truncate", "TRUNCATE partner_access_logs"),
         ("update_units", "UPDATE storage_units SET monthly_fee = 1"),
     ]
 with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
