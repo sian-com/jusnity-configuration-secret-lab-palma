@@ -1,0 +1,54 @@
+name: jusnity-lab-d31-main
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: lab_booking
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: demo_pg_root_pass_change_me
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d lab_booking"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  partner:
+    build: ./services
+    command: ["uvicorn", "partner_api:app", "--host", "0.0.0.0", "--port", "8100"]
+    environment:
+      DATABASE_URL: postgresql://lab_partner:lab_partner_demo_pass@db:5432/lab_booking
+      # 設定漏れ：配信プログラムにも入っている値を固定で使い続けている（作り直していない）
+      LAB_PARTNER_SECRET: lab-partner-secret-2026-leaked-0001
+    depends_on:
+      db:
+        condition: service_healthy
+    # 設定漏れ：連携先エンジンの直通ポートがホスト側に開いたまま
+    ports:
+      - "127.0.0.1:${LAB_PARTNER_PORT:-21561}:8100"
+
+  api:
+    build: ./services
+    command: ["uvicorn", "web_api:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      DATABASE_URL: postgresql://lab_web:lab_web_demo_pass@db:5432/lab_booking
+      LAB_PARTNER_URL: http://partner:8100
+      LAB_PARTNER_SECRET: lab-partner-secret-2026-leaked-0001
+    depends_on:
+      db:
+        condition: service_healthy
+      partner:
+        condition: service_started
+
+  gateway:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./web:/usr/share/nginx/html:ro
+    depends_on:
+      - api
+      - partner
+    ports:
+      - "127.0.0.1:${LAB_PORT:-21560}:8080"

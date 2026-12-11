@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>Demo Unit Booking（架空の申込画面）</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+  <h1>サンプル区ストレージ 申込画面（架空・教材用）</h1>
+  <p>このページは学習用の架空サービスです。実在の事業者・物件とは関係ありません。</p>
+
+  <h2>空き物件と月額料金</h2>
+  <table id="unit-table" border="1">
+    <thead><tr><th>物件コード</th><th>拠点</th><th>広さ</th><th>月額（円）</th></tr></thead>
+    <tbody></tbody>
+  </table>
+
+  <h2>見積もり</h2>
+  <form id="quote-form">
+    <label>物件コード <input name="unit_code" value="U-101"></label>
+    <label>利用月数 <input name="months" type="number" min="1" max="24" value="3"></label>
+    <button type="submit">見積もる</button>
+  </form>
+  <pre id="quote-result"></pre>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>
